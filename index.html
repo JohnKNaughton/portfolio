@@ -60,7 +60,7 @@
         /* ── COLUMNS ── */
         .columns {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
+            grid-template-columns: 1fr 1fr 1.3fr;   /* third column a bit wider for the population map */
             gap: 24px;
             align-items: start;
         }
@@ -68,6 +68,34 @@
         @media (max-width: 900px) {
             .columns { grid-template-columns: 1fr; }
         }
+
+        /* Third column: population map box stacked above About Me */
+        .stack { display: flex; flex-direction: column; gap: 24px; }
+
+        /* ── UN POPULATION BUBBLES (minimal) ── */
+        .pop-viz { position: relative; }
+        .viz-title { display: block; text-decoration: none; }
+        .viz-title:hover { color: #6d28d9; }
+        .viz-year { font-size: 1.15rem; font-weight: 800; letter-spacing: 1px; color: #4f46e5; font-variant-numeric: tabular-nums; }
+        .pop-viz { padding: 22px 16px 16px; }          /* a little less padding so the map gets more room */
+        .pop-viz .col-title { margin-bottom: 10px; }
+        .viz-stage { position: relative; background: #0f172a; border-radius: 12px; padding: 6px; }   /* dark backdrop so the bubbles pop */
+        .viz-map { display: block; cursor: pointer; }                 /* the whole map links to the project */
+        /* Timeline slider: fades in along the bottom when hovering the map (always shown on touch screens) */
+        .viz-scrub {
+            position: absolute; left: 18px; right: 18px; bottom: 10px; width: calc(100% - 36px);
+            margin: 0; opacity: 0; transition: opacity 0.2s; accent-color: #a78bfa; cursor: ew-resize;
+        }
+        .viz-stage:hover .viz-scrub, .viz-scrub:focus-visible { opacity: 1; }
+        @media (hover: none) { .viz-scrub { opacity: 1; } }
+        #vizSvg { display: block; width: 100%; height: auto; }
+        #vizSvg circle { cursor: pointer; transition: stroke-width 0.15s; }
+        .viz-tooltip {
+            position: absolute; pointer-events: none; opacity: 0; transition: opacity 0.15s;
+            background: #0f172a; color: #fff; padding: 8px 12px; border-radius: 8px; white-space: nowrap;
+            font-size: 0.8rem; line-height: 1.45; box-shadow: 0 6px 18px rgba(0,0,0,0.3); z-index: 5;
+        }
+        .viz-tooltip .muted { color: #94a3b8; font-size: 0.72rem; }
 
         /* ── COLUMN CARD ── */
         .col {
@@ -398,7 +426,24 @@
             </a>
         </div>
 
-        <!-- ══ COL 3: ABOUT ME ══ -->
+        <!-- ══ COL 3: POPULATION MAP + ABOUT ME ══ -->
+        <div class="stack">
+
+        <!-- UN population bubbles: a lighter copy of project4 section 2 (project4 itself is untouched) -->
+        <section class="col pop-viz" aria-label="UN population projections, interactive">
+            <a class="col-title viz-title" href="project4/index.html">UN Population Projections &ndash; <span class="viz-year" id="vizYear">1950</span> &ndash; <span class="viz-year" id="vizPop"></span></a>
+
+            <div class="viz-stage">
+                <a class="viz-map" href="project4/index.html" aria-label="Open the full UN population project">
+                    <svg id="vizSvg" viewBox="0 0 1100 470" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animated bubble map of the 200 most populous countries, 1950 to 2100">
+                        <g id="vizCircles"></g>
+                    </svg>
+                </a>
+                <input type="range" class="viz-scrub" id="vizScrub" min="1950" max="2100" step="any" value="1950" aria-label="Year">
+            </div>
+            <div class="viz-tooltip" id="vizTooltip"></div>
+        </section>
+
         <div class="col">
             <div class="col-title">About Me</div>
 
@@ -408,9 +453,11 @@
             </div>
 
             <p class="about-bio">
-                San Diego based MS Data Science candidate at UCSD, with a 4.0 BS in Applied Statistics from CSULB.
-                Exploring the intersection of grounded Bayesian analysis and rigorous real-world problem solving.
-                I take pride in harnessing the most up-to-date ML techniques and AI tools to produce deliverables and creative personal projects alike. 
+                Hello! My name is John Kieran Naughton, I am a San Diego based Data Scientist and Systems Engineer.
+                This is an incredibly exciting time to be in tech! My goal is to explore the intersection between grounded Bayesian analysis
+                and rigorous real-world data-driven problem solving. I take pride in harnessing the most up-to-date ML techniques and AI tools
+                to produce deliverables and creative personal projects alike. I have a M.S. in Data Science from UCSD and a 4.0 GPA B.S. in
+                Applied Statistics from CSULB. Please contact me if you've enjoyed my projects and want more, or have ideas or criticisms to contribute.
                 <br> Contact me at: jknaughtonpro@gmail.com
             </p>
 
@@ -419,6 +466,8 @@
                 <a class="contact-link" href="https://github.com/JohnKNaughton" target="_blank">My GitHub</a>
                 
             </div>
+        </div>
+
         </div>
 
     </div>
@@ -484,6 +533,154 @@
         requestAnimationFrame(animate);
     }
     animate();
+</script>
+
+<!-- UN population bubbles: a minimal, looping copy of project4 section 2 (project4 itself is untouched).
+     Data: widgets/population-bubbles.json, extracted from project4's UN CSV (every 5 years, 1950-2100). -->
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script>
+(() => {
+    const W = 1100, H = 470;
+    const YEARS_PER_SEC = 8;          // 1950 -> 2100 takes about 19 seconds
+    const HOLD_END_MS = 1800;         // pause on 2100 before starting over
+    const box = document.querySelector('.pop-viz');
+    const stage = document.querySelector('.viz-stage');
+    const yearEl = document.getElementById('vizYear');
+    const popEl = document.getElementById('vizPop');
+    const tooltip = d3.select('#vizTooltip');
+    const layer = d3.select('#vizCircles');
+    const projection = d3.geoMercator().scale(160).translate([W / 2, 277]);
+    const fmtPct = g => (g > 0 ? '+' : '') + g.toFixed(2) + '%';
+
+    let data, nodes, circles, radius, color, simulation;
+    let year = 1950, last = null, holdUntil = 0;
+    let visible = false, hovered = null, restarting = false, restartTimer = null;
+    let scrubbing = false, overScrub = false;
+    const scrub = document.getElementById('vizScrub');
+
+    // Values between the UN's 5-year data points are interpolated, so bubbles change smoothly
+    function at(series, y) {
+        const f = (y - 1950) / 5, i = Math.min(Math.floor(f), series.length - 2), t = f - i;
+        return series[i] + (series[i + 1] - series[i]) * t;
+    }
+
+    function setYear(y) {
+        year = y;
+        yearEl.textContent = Math.floor(y);
+        if (!scrubbing) scrub.value = y;
+        popEl.textContent = (at(data.world.p, y) / 1e6).toFixed(1) + 'B';   // UN figures are in thousands
+        nodes.forEach(n => {
+            n.pop = at(n.c.p, y);
+            n.growth = at(n.c.g, y);
+            n.r = radius(n.pop);
+        });
+        circles.attr('r', d => d.r).attr('fill', d => color(d.growth));
+        simulation.force('collide').radius(d => d.r + 1);   // re-reads every bubble's new size
+        if (hovered) showTip(hovered);
+    }
+
+    function frame(now) {
+        if (last !== null && visible && !hovered && !restarting && !scrubbing && !overScrub && now >= holdUntil) {
+            let y = year + (now - last) / 1000 * YEARS_PER_SEC;
+            if (y >= 2100) { setYear(2100); holdUntil = now + HOLD_END_MS; restartSoon(); }
+            else setYear(y);
+        }
+        last = now;
+        requestAnimationFrame(frame);
+    }
+
+    // After holding on 2100, fade out, jump back to 1950, fade in
+    function restartSoon() {
+        restarting = true;
+        restartTimer = setTimeout(() => {
+            layer.transition().duration(400).style('opacity', 0).on('end', () => {
+                setYear(1950);
+                simulation.alpha(0.8);
+                restarting = false;
+                layer.transition().duration(500).style('opacity', 1);
+            });
+        }, HOLD_END_MS - 400);
+    }
+
+    // Hover: pause the clock and show that country
+    function showTip(d) {
+        const rank = 1 + nodes.filter(n => n.pop > d.pop).length;
+        tooltip.html(`<strong>${d.c.n}</strong><br><span class="muted">${Math.floor(year)} &middot; Rank #${rank}</span><br>
+                      ${(d.pop / 1e3).toFixed(1)} million &middot; ${fmtPct(d.growth)} / yr`);
+    }
+    function moveTip(event) {
+        const r = box.getBoundingClientRect(), t = tooltip.node();
+        let left = event.clientX - r.left + 14;
+        if (left + t.offsetWidth > r.width - 8) left = event.clientX - r.left - t.offsetWidth - 14;
+        tooltip.style('left', Math.max(8, left) + 'px').style('top', (event.clientY - r.top + 14) + 'px');
+    }
+
+    fetch('widgets/population-bubbles.json').then(r => r.json()).then(json => {
+        data = json;
+        radius = d3.scaleSqrt().domain([0, data.maxPop]).range([2, 100]);
+        // Colours top out at ±3% so ordinary growth reads clearly
+        color = d3.scaleLinear().domain([-3, -0.5, 0, 0.5, 3])
+            .range(['#D32F2F', '#FFCDD2', '#FFEB3B', '#DCEDC8', '#4CAF50']).clamp(true);
+
+        // Widen the Atlantic: nudge the Americas left so they don't get squished against Africa
+        const ATLANTIC_SHIFT = 55;   // in drawing units (the map is 1100 wide)
+        const isAmericas = lon => lon < -25 && lon > -140;
+        nodes = data.countries.map(c => {
+            let [tx, ty] = c.c ? projection(c.c) : [W / 2, H - 40];
+            if (c.c && isAmericas(c.c[0])) tx -= ATLANTIC_SHIFT;
+            return { c, tx, ty, x: tx, y: ty, r: 2 };
+        });
+        circles = layer.selectAll('circle').data(nodes).enter().append('circle')
+            .attr('stroke', '#0f172a').attr('stroke-width', 1.5).attr('fill-opacity', 0.95)
+            .on('mouseover', function (event, d) {
+                hovered = d; d3.select(this).attr('stroke', '#fff').attr('stroke-width', 3);
+                showTip(d); moveTip(event); tooltip.style('opacity', 1);
+            })
+            .on('mousemove', moveTip)
+            .on('mouseout', function () {
+                hovered = null; d3.select(this).attr('stroke', '#0f172a').attr('stroke-width', 1.5);
+                tooltip.style('opacity', 0);
+            });
+
+        // Same forces as the original: pulled to the map, pushed apart, never overlapping
+        simulation = d3.forceSimulation(nodes)
+            .force('charge', d3.forceManyBody().strength(-5))
+            .force('x', d3.forceX(d => d.tx).strength(0.15))
+            .force('y', d3.forceY(d => d.ty).strength(0.15))
+            .force('collide', d3.forceCollide().radius(d => d.r + 1).iterations(2))
+            .alphaTarget(0.25)                // keep settling while sizes change
+            .on('tick', () => circles
+                .attr('cx', d => d.x = Math.max(d.r + 1, Math.min(W - d.r - 1, d.x)))
+                .attr('cy', d => d.y = Math.max(d.r + 1, Math.min(H - d.r - 1, d.y))));
+
+        // Dragging the timeline moves the bubbles straight to that year
+        scrub.addEventListener('pointerenter', () => overScrub = true);
+        scrub.addEventListener('pointerleave', () => overScrub = false);
+        scrub.addEventListener('pointerdown', () => scrubbing = true);
+        window.addEventListener('pointerup', () => scrubbing = false);
+        scrub.addEventListener('input', () => {
+            clearTimeout(restartTimer);                 // cancel an end-of-loop restart in progress
+            restarting = false; holdUntil = 0;
+            layer.interrupt().style('opacity', 1);
+            setYear(+scrub.value);
+            simulation.alpha(Math.max(simulation.alpha(), 0.4)).restart();
+        });
+
+        setYear(1950);
+
+        // Only animate while the box is on screen (and not at all for reduced-motion users)
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reduceMotion) { setYear(2025); simulation.alphaTarget(0); return; }
+        new IntersectionObserver(e => {
+            visible = e[0].isIntersecting;
+            simulation.alphaTarget(visible ? 0.25 : 0);   // let the physics go idle off screen
+            if (visible) simulation.restart();
+        }, { threshold: 0.2 }).observe(stage);
+        requestAnimationFrame(frame);
+    }).catch(() => {
+        stage.innerHTML = '<p style="font-size:0.85rem;color:#475569">The population map couldn\'t load. Try refreshing the page.</p>';
+    });
+})();
 </script>
 </body>
 </html>
